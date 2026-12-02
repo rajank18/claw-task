@@ -1,0 +1,152 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: TMview live trademark search API (API Gateway HTTP API + Node.js/TypeScript Lambda via proxy)
+
+Parameters:
+  ProxyUrls:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Comma-separated proxy URLs (user:pass@host:port). Leave empty if using ProxySecretArn.
+  ProxySecretArn:
+    Type: String
+    Default: ''
+    Description: Optional AWS Secrets Manager ARN containing PROXY_URLS (and optional config keys).
+  ProxyMode:
+    Type: String
+    Default: list
+    AllowedValues:
+      - rotating-gateway
+      - list
+  ProxySelection:
+    Type: String
+    Default: round-robin
+    AllowedValues:
+      - round-robin
+      - random
+  SessionPriming:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+  TmviewTimeoutMs:
+    Type: Number
+    Default: 8000
+  IpEchoTimeoutMs:
+    Type: Number
+    Default: 4000
+  RequestDeadlineMs:
+    Type: Number
+    Default: 24000
+  MinDelayMs:
+    Type: Number
+    Default: 400
+  RetryBackoffMs:
+    Type: Number
+    Default: 500
+  WafRetryDelayMs:
+    Type: Number
+    Default: 2500
+  TmviewNewPageSubsequent:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+  TmviewUserAgent:
+    Type: String
+    Default: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+  RateLimitMaxRequests:
+    Type: Number
+    Default: 30
+  RateLimitWindowMs:
+    Type: Number
+    Default: 60000
+
+Conditions:
+  HasProxySecretArn: !Not [!Equals [!Ref ProxySecretArn, '']]
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 256
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+
+Resources:
+  TmviewHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5
+        ThrottlingRateLimit: 2
+
+  TmviewLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-tmview'
+      RetentionInDays: 7
+
+  TmviewFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: TmviewLogGroup
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-tmview'
+      CodeUri: dist/
+      Handler: handler.handler
+      Description: Handles GET /search and GET /health via configured HTTP proxy
+      Environment:
+        Variables:
+          PROXY_URLS: !Ref ProxyUrls
+          PROXY_SECRET_ARN: !Ref ProxySecretArn
+          PROXY_MODE: !Ref ProxyMode
+          PROXY_SELECTION: !Ref ProxySelection
+          SESSION_PRIMING: !Ref SessionPriming
+          TMVIEW_TIMEOUT_MS: !Ref TmviewTimeoutMs
+          IP_ECHO_TIMEOUT_MS: !Ref IpEchoTimeoutMs
+          REQUEST_DEADLINE_MS: !Ref RequestDeadlineMs
+          MIN_DELAY_MS: !Ref MinDelayMs
+          RETRY_BACKOFF_MS: !Ref RetryBackoffMs
+          WAF_RETRY_DELAY_MS: !Ref WafRetryDelayMs
+          TMVIEW_PAGE_SIZE: '30'
+          TMVIEW_NEW_PAGE_SUBSEQUENT: !Ref TmviewNewPageSubsequent
+          TMVIEW_USER_AGENT: !Ref TmviewUserAgent
+          RATE_LIMIT_MAX_REQUESTS: !Ref RateLimitMaxRequests
+          RATE_LIMIT_WINDOW_MS: !Ref RateLimitWindowMs
+      Policies:
+        - !If
+          - HasProxySecretArn
+          - Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref ProxySecretArn
+          - !Ref AWS::NoValue
+      Events:
+        SearchRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TmviewHttpApi
+            Path: /search
+            Method: GET
+        HealthRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TmviewHttpApi
+            Path: /health
+            Method: GET
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL of the HTTP API
+    Value: !Sub 'https://${TmviewHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  SearchEndpoint:
+    Description: Search endpoint URL
+    Value: !Sub 'https://${TmviewHttpApi}.execute-api.${AWS::Region}.amazonaws.com/search?q=nike&page=1'
+  HealthEndpoint:
+    Description: Health endpoint URL
+    Value: !Sub 'https://${TmviewHttpApi}.execute-api.${AWS::Region}.amazonaws.com/health'
